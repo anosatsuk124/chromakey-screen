@@ -155,6 +155,8 @@ type ui struct {
 	h, s, v float64
 
 	showPanel bool
+	// Panel bounds in window coordinates, from the last laid-out frame.
+	panelRect image.Rectangle
 
 	bgTag    struct{}
 	panelTag struct{}
@@ -224,7 +226,10 @@ func (u *ui) frame(gtx layout.Context) {
 		}
 		switch ev := ev.(type) {
 		case pointer.Event:
-			if ev.Kind == pointer.Press {
+			// Pointer events over the panel also reach the background
+			// handler, so only toggle on clicks outside the panel.
+			inPanel := u.showPanel && image.Pt(int(ev.Position.X), int(ev.Position.Y)).In(u.panelRect)
+			if ev.Kind == pointer.Press && !inPanel {
 				u.showPanel = !u.showPanel
 			}
 		case key.Event:
@@ -241,8 +246,16 @@ func (u *ui) frame(gtx layout.Context) {
 	}
 
 	if u.showPanel {
+		margin := gtx.Dp(16)
 		layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.NW.Layout(gtx, u.layoutPanel)
+			return layout.NW.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				dims := u.layoutPanel(gtx)
+				u.panelRect = image.Rectangle{
+					Min: image.Pt(margin, margin),
+					Max: image.Pt(margin+dims.Size.X, margin+dims.Size.Y),
+				}
+				return dims
+			})
 		})
 	}
 }
