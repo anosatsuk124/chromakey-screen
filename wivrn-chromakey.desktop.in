@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Chroma Key Screen
+Name[ja]=クロマキースクリーン
+Comment=Solid-color background for chroma key passthrough (click or Tab to toggle the color picker)
+Comment[ja]=クロマキーパススルー用の単色背景(クリックまたは Tab でカラーピッカー表示)
+Exec=@BINDIR@/chromakey-screen
+Icon=video-display
+Terminal=false
+Categories=Graphics;Utility;
+StartupWMClass=chromakey-screen
