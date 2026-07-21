@@ -38,6 +38,8 @@ import (
 
 const defaultHex = "#00FF00"
 
+var debug = os.Getenv("CHROMAKEY_DEBUG") != ""
+
 var presets = []string{
 	"#00FF00", // chroma green
 	"#0000FF", // chroma blue
@@ -155,8 +157,6 @@ type ui struct {
 	h, s, v float64
 
 	showPanel bool
-	// Panel bounds in window coordinates, from the last laid-out frame.
-	panelRect image.Rectangle
 
 	bgTag    struct{}
 	panelTag struct{}
@@ -172,6 +172,7 @@ type ui struct {
 
 	hexEd      widget.Editor
 	presetBtns []widget.Clickable
+	hideBtn    widget.Clickable
 }
 
 func newUI(initial color.NRGBA) *ui {
@@ -226,11 +227,14 @@ func (u *ui) frame(gtx layout.Context) {
 		}
 		switch ev := ev.(type) {
 		case pointer.Event:
-			// Pointer events over the panel also reach the background
-			// handler, so only toggle on clicks outside the panel.
-			inPanel := u.showPanel && image.Pt(int(ev.Position.X), int(ev.Position.Y)).In(u.panelRect)
-			if ev.Kind == pointer.Press && !inPanel {
-				u.showPanel = !u.showPanel
+			// Clicks over the panel also reach this fullscreen handler
+			// (with unreliable positions), so the background only ever
+			// shows the panel; hiding is done with the Hide button.
+			if debug {
+				fmt.Fprintf(os.Stderr, "bg pointer kind=%v pos=%v showPanel=%v\n", ev.Kind, ev.Position, u.showPanel)
+			}
+			if ev.Kind == pointer.Press && !u.showPanel {
+				u.showPanel = true
 			}
 		case key.Event:
 			if ev.State != key.Press {
@@ -246,16 +250,8 @@ func (u *ui) frame(gtx layout.Context) {
 	}
 
 	if u.showPanel {
-		margin := gtx.Dp(16)
 		layout.UniformInset(unit.Dp(16)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.NW.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				dims := u.layoutPanel(gtx)
-				u.panelRect = image.Rectangle{
-					Min: image.Pt(margin, margin),
-					Max: image.Pt(margin+dims.Size.X, margin+dims.Size.Y),
-				}
-				return dims
-			})
+			return layout.NW.Layout(gtx, u.layoutPanel)
 		})
 	}
 }
@@ -272,6 +268,13 @@ func (u *ui) layoutPanel(gtx layout.Context) layout.Dimensions {
 			layout.Rigid(u.layoutHexRow),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 			layout.Rigid(u.layoutPresets),
+			layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				if u.hideBtn.Clicked(gtx) {
+					u.showPanel = false
+				}
+				return material.Button(u.theme, &u.hideBtn, "Hide (click background to reopen)").Layout(gtx)
+			}),
 		)
 	})
 	call := macro.Stop()
