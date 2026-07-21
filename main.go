@@ -21,7 +21,6 @@ import (
 	"strings"
 
 	"gioui.org/app"
-	"gioui.org/f32"
 	"gioui.org/font/gofont"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
@@ -160,15 +159,8 @@ type ui struct {
 
 	bgTag    struct{}
 	panelTag struct{}
-	svTag    struct{}
-	hueTag   struct{}
 
-	svImg     paint.ImageOp
-	svImgHue  int
-	svImgSize int
-
-	hueImg     paint.ImageOp
-	hueImgSize image.Point
+	hSlider, sSlider, vSlider widget.Float
 
 	hexEd      widget.Editor
 	presetBtns []widget.Clickable
@@ -181,14 +173,20 @@ func newUI(initial color.NRGBA) *ui {
 	u := &ui{
 		theme:      th,
 		showPanel:  true,
-		svImgHue:   -1,
 		presetBtns: make([]widget.Clickable, len(presets)),
 	}
 	u.hexEd.SingleLine = true
 	u.hexEd.Submit = true
 	u.h, u.s, u.v = rgbToHSV(initial)
+	u.syncSliders()
 	u.hexEd.SetText(toHex(initial))
 	return u
+}
+
+func (u *ui) syncSliders() {
+	u.hSlider.Value = float32(u.h)
+	u.sSlider.Value = float32(u.s)
+	u.vSlider.Value = float32(u.v)
 }
 
 func (u *ui) color() color.NRGBA {
@@ -200,6 +198,7 @@ func (u *ui) color() color.NRGBA {
 // editor, keeping the editor text and the saved config in sync.
 func (u *ui) setColor(c color.NRGBA) {
 	u.h, u.s, u.v = rgbToHSV(c)
+	u.syncSliders()
 	u.onChanged()
 }
 
@@ -260,10 +259,21 @@ func (u *ui) layoutPanel(gtx layout.Context) layout.Dimensions {
 	inset := layout.UniformInset(unit.Dp(12))
 	macro := op.Record(gtx.Ops)
 	dims := inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		// Fixed panel width, large enough for comfortable slider drags in VR.
+		gtx.Constraints.Min.X = gtx.Dp(300)
+		gtx.Constraints.Max.X = gtx.Dp(300)
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(u.layoutSVSquare),
+			layout.Rigid(u.layoutSwatch),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
-			layout.Rigid(u.layoutHueBar),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return u.layoutSlider(gtx, "Hue", &u.hSlider, &u.h)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return u.layoutSlider(gtx, "Saturation", &u.sSlider, &u.s)
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return u.layoutSlider(gtx, "Value", &u.vSlider, &u.v)
+			}),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 			layout.Rigid(u.layoutHexRow),
 			layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
@@ -295,82 +305,28 @@ func (u *ui) layoutPanel(gtx layout.Context) layout.Dimensions {
 	return dims
 }
 
-func (u *ui) layoutSVSquare(gtx layout.Context) layout.Dimensions {
-	size := gtx.Dp(220)
-	if hue := int(u.h * 360); u.svImgHue != hue || u.svImgSize != size {
-		img := image.NewRGBA(image.Rect(0, 0, size, size))
-		for y := 0; y < size; y++ {
-			v := 1 - float64(y)/float64(size-1)
-			for x := 0; x < size; x++ {
-				s := float64(x) / float64(size-1)
-				r, g, b := hsvToRGB(u.h, s, v)
-				img.SetRGBA(x, y, color.RGBA{R: r, G: g, B: b, A: 255})
-			}
-		}
-		u.svImg = paint.NewImageOp(img)
-		u.svImgHue = hue
-		u.svImgSize = size
-	}
-
-	sz := image.Pt(size, size)
-	area := clip.Rect(image.Rectangle{Max: sz}).Push(gtx.Ops)
-	u.svImg.Add(gtx.Ops)
-	paint.PaintOp{}.Add(gtx.Ops)
-	event.Op(gtx.Ops, &u.svTag)
-	area.Pop()
-
-	for {
-		ev, ok := gtx.Event(pointer.Filter{Target: &u.svTag, Kinds: pointer.Press | pointer.Drag})
-		if !ok {
-			break
-		}
-		if pe, ok := ev.(pointer.Event); ok {
-			u.s = clamp01(float64(pe.Position.X) / float64(size-1))
-			u.v = 1 - clamp01(float64(pe.Position.Y)/float64(size-1))
-			u.onChanged()
-		}
-	}
-
-	// Selection marker.
-	mx := float32(u.s * float64(size-1))
-	my := float32((1 - u.v) * float64(size-1))
-	drawMarker(gtx.Ops, mx, my, gtx.Dp(1))
+// layoutSwatch shows the current color as a wide bar.
+func (u *ui) layoutSwatch(gtx layout.Context) layout.Dimensions {
+	sz := image.Pt(gtx.Constraints.Max.X, gtx.Dp(40))
+	defer clip.UniformRRect(image.Rectangle{Max: sz}, gtx.Dp(4)).Push(gtx.Ops).Pop()
+	paint.Fill(gtx.Ops, u.color())
 	return layout.Dimensions{Size: sz}
 }
 
-func (u *ui) layoutHueBar(gtx layout.Context) layout.Dimensions {
-	sz := image.Pt(gtx.Dp(220), gtx.Dp(20))
-	if u.hueImgSize != sz {
-		img := image.NewRGBA(image.Rect(0, 0, sz.X, 1))
-		for x := 0; x < sz.X; x++ {
-			r, g, b := hsvToRGB(float64(x)/float64(sz.X-1), 1, 1)
-			img.SetRGBA(x, 0, color.RGBA{R: r, G: g, B: b, A: 255})
-		}
-		u.hueImg = paint.NewImageOp(img)
-		u.hueImgSize = sz
+// layoutSlider lays out one labeled HSV slider and applies user changes.
+// The standard slider widget handles its own pointer input, which stays
+// reliable under VR compositors (unlike custom position-based picking).
+func (u *ui) layoutSlider(gtx layout.Context, label string, f *widget.Float, val *float64) layout.Dimensions {
+	if f.Value != float32(*val) {
+		*val = float64(f.Value)
+		u.onChanged()
 	}
-
-	area := clip.Rect(image.Rectangle{Max: sz}).Push(gtx.Ops)
-	scale := op.Affine(f32.Affine2D{}.Scale(f32.Point{}, f32.Pt(1, float32(sz.Y)))).Push(gtx.Ops)
-	u.hueImg.Add(gtx.Ops)
-	paint.PaintOp{}.Add(gtx.Ops)
-	scale.Pop()
-	event.Op(gtx.Ops, &u.hueTag)
-	area.Pop()
-
-	for {
-		ev, ok := gtx.Event(pointer.Filter{Target: &u.hueTag, Kinds: pointer.Press | pointer.Drag})
-		if !ok {
-			break
-		}
-		if pe, ok := ev.(pointer.Event); ok {
-			u.h = clamp01(float64(pe.Position.X) / float64(sz.X-1))
-			u.onChanged()
-		}
-	}
-
-	drawMarker(gtx.Ops, float32(u.h*float64(sz.X-1)), float32(sz.Y)/2, gtx.Dp(1))
-	return layout.Dimensions{Size: sz}
+	lbl := material.Body1(u.theme, fmt.Sprintf("%s  %.3f", label, *val))
+	lbl.Color = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		layout.Rigid(lbl.Layout),
+		layout.Rigid(material.Slider(u.theme, f).Layout),
+	)
 }
 
 func (u *ui) layoutHexRow(gtx layout.Context) layout.Dimensions {
@@ -381,9 +337,7 @@ func (u *ui) layoutHexRow(gtx layout.Context) layout.Dimensions {
 		}
 		if _, ok := ev.(widget.SubmitEvent); ok {
 			if c, err := parseHex(u.hexEd.Text()); err == nil {
-				u.h, u.s, u.v = rgbToHSV(c)
-				u.hexEd.SetText(toHex(c))
-				saveColor(toHex(c))
+				u.setColor(c)
 			} else {
 				u.hexEd.SetText(toHex(u.color()))
 			}
@@ -419,7 +373,7 @@ func (u *ui) layoutPresets(gtx layout.Context) layout.Dimensions {
 		}
 		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				sz := image.Pt(gtx.Dp(24), gtx.Dp(24))
+				sz := image.Pt(gtx.Dp(34), gtx.Dp(34))
 				defer clip.UniformRRect(image.Rectangle{Max: sz}, gtx.Dp(4)).Push(gtx.Ops).Pop()
 				paint.Fill(gtx.Ops, c)
 				return layout.Dimensions{Size: sz}
@@ -427,26 +381,6 @@ func (u *ui) layoutPresets(gtx layout.Context) layout.Dimensions {
 		}))
 	}
 	return layout.Flex{Axis: layout.Horizontal}.Layout(gtx, children...)
-}
-
-func clamp01(x float64) float64 {
-	return math.Min(1, math.Max(0, x))
-}
-
-// drawMarker draws a small white-on-black circle outline centred at (x, y).
-func drawMarker(ops *op.Ops, x, y float32, px int) {
-	for i, col := range []color.NRGBA{
-		{A: 255},
-		{R: 255, G: 255, B: 255, A: 255},
-	} {
-		r := float32(6 - 2*i)
-		w := float32(px) * 2
-		p := clip.Ellipse(image.Rect(int(x-r), int(y-r), int(x+r), int(y+r))).Path(ops)
-		st := clip.Stroke{Path: p, Width: w}.Op().Push(ops)
-		paint.ColorOp{Color: col}.Add(ops)
-		paint.PaintOp{}.Add(ops)
-		st.Pop()
-	}
 }
 
 func run(w *app.Window, initial color.NRGBA) error {
